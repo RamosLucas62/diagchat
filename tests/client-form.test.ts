@@ -4,6 +4,76 @@ import React from 'react';
 import {act,create,type ReactTestRenderer} from 'react-test-renderer';
 import {automaticTemplate} from '../shared/import-semantics.js';
 import {defaultImportProfile} from '../shared/import-profile.js';
+import type {Client} from '../src/types.js';
+
+test('editar o grupo preserva o perfil durante a carga, após falha e ao fechar sem alterar os modelos',async()=>{
+ Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true,location:{pathname:'/',hash:''},document:{body:{style:{overflow:''}}},window:{confirm:()=>true}});
+ const {ClientForm}=await import('../src/ClientForm.js');
+ const client={id:'existing',group_id:'111@g.us',monthly_limit:1000,current_limit:900} as Client;
+ const templates=['consulta','retorno'].map(name=>({name,language:'pt_BR',supported:true,body:'Olá {{1}}',parameters:['1']}));
+ const config={...defaultImportProfile(),mode:'form',templates:templates.map(automaticTemplate)};
+ const profileWrites:any[]=[],clientWrites:any[]=[];
+ let reply!:(response:Response)=>void;
+ let loads=0,completed=0;
+ const originalFetch=globalThis.fetch;
+ globalThis.fetch=async(input,options)=>{
+  if(String(input)==='/api/clients/existing'&&options?.method==='PUT'){
+   clientWrites.push(JSON.parse(String(options.body)));
+   return Response.json({id:client.id});
+  }
+  assert.equal(input,'/api/clients/existing/import-profile');
+  if(options?.method==='PUT'){
+   const data=JSON.parse(String(options.body));
+   profileWrites.push(data);
+   return data.config.mode==='form'?Response.json({version:8}):Response.json({error:'Defina o template fixo e suas variáveis.'},{status:400});
+  }
+  loads++;
+  return new Promise<Response>(resolve=>{reply=resolve;});
+ };
+ let tree:ReactTestRenderer;
+ const button=(label:string)=>tree.root.findAllByType('button').find(b=>b.children.includes(label))!;
+ const start=async()=>act(async()=>{
+  tree=create(React.createElement(ClientForm,{client,demo:true,baseUrl:'https://example.com',onClose:()=>{},onSaved:()=>{completed++;}}));
+ });
+ try{
+  await start();
+  await act(async()=>{await button('04').props.onClick();});
+  assert.equal(button('Salvar e fechar').props.disabled,true);
+  await act(async()=>{await button('Salvar e fechar').props.onClick();});
+  assert.equal(profileWrites.length,0);
+  assert.equal(completed,0);
+  await act(async()=>reply(Response.json({error:'Meta indisponível'},{status:503})));
+  assert.equal(button('Salvar e fechar').props.disabled,true);
+  assert.equal(tree!.root.findAllByType('select').length,0);
+  await act(async()=>{button('Tentar novamente').props.onClick();});
+  await act(async()=>reply(Response.json({config,templates,version:7})));
+  assert.equal(tree!.root.findAllByType('input').filter(i=>i.props.checked).length,2);
+  await act(async()=>{await button('Salvar e fechar').props.onClick();});
+  assert.equal(completed,1);
+  assert.equal(profileWrites.length,0);
+  await act(async()=>tree.unmount());
+
+  await start();
+  await act(async()=>{await button('02').props.onClick();});
+  const field=tree!.root.findByProps({value:'111@g.us'});
+  await act(async()=>field.props.onChange({target:{value:'222@g.us'}}));
+  await act(async()=>{await button('Salvar e fechar').props.onClick();});
+  assert.equal(clientWrites.at(-1).group_id,'222@g.us');
+  assert.equal(loads,2);
+  assert.equal(profileWrites.length,0);
+  assert.equal(completed,2);
+  await act(async()=>tree.unmount());
+
+  await start();
+  await act(async()=>{await button('04').props.onClick();});
+  await act(async()=>reply(Response.json({config,templates,version:7})));
+  const first=tree!.root.findAllByType('input').find(i=>i.props.type==='checkbox')!;
+  await act(async()=>first.props.onChange({target:{checked:false}}));
+  await act(async()=>{await button('Salvar e fechar').props.onClick();});
+  assert.deepEqual(profileWrites,[{config:{...config,templates:[config.templates[1]]},version:7}]);
+  assert.equal(completed,3);
+ }finally{await act(async()=>tree?.unmount());globalThis.fetch=originalFetch;}
+});
 
 test('cadastro abre a etapa 4 sem fechar, não duplica o cliente ao voltar e só entrega o link ao concluir',async()=>{
  Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true,location:{pathname:'/',hash:''},document:{body:{style:{overflow:''}}},window:{confirm:()=>true}});
