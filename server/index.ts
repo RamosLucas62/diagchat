@@ -16,6 +16,7 @@ import {ensureInvoiceReport} from './reports.js';
 import { resolve } from 'node:path';
 import { config,demo,production,assertConfigured } from './config.js';
 import { query,transaction,prepareDatabase } from './db.js';
+import {prepareClientUsage} from './client-usage.js';
 import { encrypt,decrypt,opaqueToken,hash,equal,safePhoto,verifySignature } from './security.js';
 import { parseWorkbook,normalizePhone } from './importer.js';
 import { templates } from './meta.js';
@@ -122,13 +123,13 @@ async function saveClient(req:express.Request,res:express.Response){
  if(demo&&(input.token||input.app_secret))return res.status(400).json({error:'Não use credenciais reais na demonstração.'});
  const portal=opaqueToken();
  const row=await transaction(async db=>{
-  if(id){const [existing]=(await db.query('select id from app.clients where id=$1 for update',[id])).rows;if(!existing)throw new Error('Cliente não encontrado.');await db.query('select app.ensure_usage($1)',[id]);}
+  if(id)await prepareClientUsage(db,id,input.monthly_limit);
   const fields=['name','email','photo_url','waba_id','phone_id','group_id','throughput','plan_name','monthly_limit','monthly_fee','overage_mode','overage_rate','cost_rate','due_day','late_interest_rate','late_interest_basis','asaas_customer_id','active','allow_template_selection','default_template_name','default_template_language'];
   const values=fields.map(f=>(input as any)[f]);
   if(!id||input.token){fields.push('token_enc');values.push(demo?'demo':encrypt(input.token!));}
   if(!id||input.app_secret){fields.push('secret_enc');values.push(demo?'demo':encrypt(input.app_secret!));}
   let result;
-  if(id){values.push(id);result=await db.query(`update app.clients set ${fields.map((f,i)=>`${f}=$${i+1}`).join(',')} where id=$${values.length} returning id,portal_slug`,values);await db.query('update app.usage set monthly_limit=$2 where client_id=$1 and period=app.current_period()',[id,input.monthly_limit]);}
+  if(id){values.push(id);result=await db.query(`update app.clients set ${fields.map((f,i)=>`${f}=$${i+1}`).join(',')} where id=$${values.length} returning id,portal_slug`,values);}
   else{let slug=portalSlug(input.name);const base=slug;let suffix=1;await db.query('select pg_advisory_xact_lock(827462)');while((await db.query('select 1 from app.clients where portal_slug=$1',[slug])).rows.length)slug=base+'_'+(++suffix);fields.push('verify_token','portal_hash','portal_slug');values.push(opaqueToken(),hash(portal),slug);result=await db.query(`insert into app.clients(${fields.join(',')}) values(${values.map((_,i)=>`$${i+1}`).join(',')}) returning id,portal_slug`,values);await db.query('select app.ensure_usage($1)',[result.rows[0].id]);}
   await db.query('insert into app.audit(actor,action,target_id) values($1,$2,$3)',[res.locals.actor,id?'client.update':'client.create',result.rows[0].id]);return result.rows[0];
  });res.json({...row,portalUrl:id?null:`${config.url}/${row.portal_slug}#${portal}`});
